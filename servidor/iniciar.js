@@ -13,7 +13,7 @@ import * as fotos from "./api/fotos.js";
 
 const web = fileURLToPath(new URL("../site/", import.meta.url));
 const host = process.env.VET_HOST || "127.0.0.1";
-const porta = Number(process.env.VET_PORT || 3000);
+const porta = Number(process.env.PORT || process.env.VET_PORT || 3000);
 const locais = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const local = locais.has(host);
 const origemFixa = process.env.VET_ORIGIN
