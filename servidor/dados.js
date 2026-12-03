@@ -117,6 +117,10 @@ export async function allEntries() {
     "SELECT id, kind, status, publish_at, data, revision FROM editorial_records",
   );
   for (const linha of linhas) {
+    if (linha.status === "excluido") {
+      registros.delete(linha.id);
+      continue;
+    }
     const parsed = JSON.parse(linha.data);
     registros.set(linha.id, {
       ...parsed,

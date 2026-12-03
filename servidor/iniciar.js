@@ -63,7 +63,12 @@ const rotasApi = new Map([
   ["/api/contato", { POST: contato.POST, limite: 16000 }],
   [
     "/api/editorial",
-    { GET: editorial.GET, POST: editorial.POST, limite: 180000 },
+    {
+      GET: editorial.GET,
+      POST: editorial.POST,
+      DELETE: editorial.DELETE,
+      limite: 180000,
+    },
   ],
   ["/api/fotos", { POST: fotos.POST, limite: 6000000 }],
   ["/api/importar", { GET: importar.GET, limite: 0 }],
@@ -162,7 +167,7 @@ async function atender(req) {
   }
   if (api) {
     const metodo = req.method === "HEAD" ? "GET" : req.method;
-    if (!["GET", "POST"].includes(metodo) || !api[metodo])
+    if (!["GET", "POST", "DELETE"].includes(metodo) || !api[metodo])
       return apiJson({ error: "Método indisponível." }, 405);
     const headers = new Headers();
     for (const nome of ["content-type", "content-length", "origin"])

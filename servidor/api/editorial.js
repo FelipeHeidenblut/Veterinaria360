@@ -109,11 +109,15 @@ async function POST(req) {
     return apiJson({ error: "Registro indisponível." }, 400);
   const p = await pool();
   const [oldRows] = await p.execute(
-    "SELECT kind, revision FROM editorial_records WHERE id = ? LIMIT 1",
+    "SELECT kind, status, revision FROM editorial_records WHERE id = ? LIMIT 1",
     [key],
   );
   const old = oldRows[0] || null;
-  if ((old && old.kind !== kind) || (old ? Number(old.revision) : 0) !== form.rev)
+  const excluidoAntes = old?.status === "excluido";
+  if (
+    !excluidoAntes &&
+    ((old && old.kind !== kind) || (old ? Number(old.revision) : 0) !== form.rev)
+  )
     return apiJson(
       { error: "Este registro mudou. Recarregue o painel antes de editar." },
       409,
@@ -202,6 +206,12 @@ async function POST(req) {
       [key, kind, statusVal, publishAtVal, payload, agora, agora],
     );
     affected = result.affectedRows;
+  } else if (excluidoAntes) {
+    const [result] = await p.execute(
+      "UPDATE editorial_records SET kind = ?, status = ?, publish_at = ?, data = ?, revision = 1, updated_at = ? WHERE id = ? AND status = 'excluido'",
+      [kind, statusVal, publishAtVal, payload, agora, key],
+    );
+    affected = result.affectedRows;
   } else {
     const [result] = await p.execute(
       "UPDATE editorial_records SET status = ?, publish_at = ?, data = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND kind = ? AND revision = ?",
@@ -218,7 +228,49 @@ async function POST(req) {
       409,
     );
   return apiJson({
-    entry: { ...record, id: key, kind, rev: form.rev + 1 },
+    entry: { ...record, id: key, kind, rev: excluidoAntes ? 1 : form.rev + 1 },
   });
 }
-export { GET, POST };
+async function DELETE(req) {
+  if (!writeAllowed(req))
+    return apiJson({ error: "Acesso reservado à equipe editorial." }, 403);
+  const key = (new URL(req.url).searchParams.get("id") || "").trim();
+  if (!/^[a-z0-9-]{1,108}$/.test(key))
+    return apiJson({ error: "Registro inválido." }, 400);
+  const standard = defaults.find((x) => x.id === key);
+  if (standard && ["pagina", "ajustes"].includes(standard.kind))
+    return apiJson({ error: "Este registro fixo não pode ser excluído." }, 400);
+  try {
+    const p = await pool();
+    const [rows] = await p.execute(
+      "SELECT kind FROM editorial_records WHERE id = ? LIMIT 1",
+      [key],
+    );
+    const kind = rows[0]?.kind || standard?.kind;
+    if (!kind)
+      return apiJson({ error: "Registro não encontrado." }, 404);
+    if (["pagina", "ajustes"].includes(kind))
+      return apiJson({ error: "Este registro fixo não pode ser excluído." }, 400);
+    if (standard) {
+      const agora = new Date().toISOString();
+      await p.execute(
+        "INSERT INTO editorial_records (id, kind, status, publish_at, data, revision, created_at, updated_at) VALUES (?, ?, 'excluido', NULL, '{}', 1, ?, ?) ON DUPLICATE KEY UPDATE status = 'excluido', updated_at = VALUES(updated_at)",
+        [key, kind, agora, agora],
+      );
+    } else {
+      await p.execute("DELETE FROM editorial_records WHERE id = ?", [key]);
+    }
+    return apiJson({ ok: true, id: key });
+  } catch (erro) {
+    console.error("Erro em DELETE /api/editorial:", erro?.code || "", erro?.message || erro);
+    return apiJson(
+      {
+        error:
+          "Erro ao excluir registro: " +
+          (erro?.message || erro?.code || "desconhecido"),
+      },
+      500,
+    );
+  }
+}
+export { GET, POST, DELETE };

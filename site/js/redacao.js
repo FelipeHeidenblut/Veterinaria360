@@ -470,6 +470,45 @@
       salvar = el("button", "Salvar alterações", "btn btn-ink");
     salvar.type = "submit";
     acoes.append(salvar);
+    if (editando.id && !["pagina", "ajustes"].includes(secao)) {
+      const excluir = botao(
+        "Excluir",
+        async () => {
+          if (ocupado) return;
+          if (
+            !window.confirm(
+              `Tem certeza que deseja excluir "${editando.title || editando.id}"? Esta ação não pode ser desfeita.`,
+            )
+          )
+            return;
+          ocupado = true;
+          salvar.disabled = true;
+          excluir.disabled = true;
+          informar("Excluindo registro…");
+          try {
+            await json(
+              "./api/editorial?id=" + encodeURIComponent(editando.id),
+              { method: "DELETE" },
+            );
+            registros = registros.filter((r) => r.id !== editando.id);
+            editando = null;
+            alterado = false;
+            lista();
+            informar("Registro excluído.");
+          } catch (erro) {
+            informar(erro.message, true);
+          } finally {
+            ocupado = false;
+            salvar.disabled = false;
+            excluir.disabled = false;
+          }
+        },
+        "line-link",
+      );
+      excluir.style.color = "#9b2226";
+      excluir.style.marginLeft = "1rem";
+      acoes.append(excluir);
+    }
     form.append(acoes);
     form.addEventListener("submit", async (evento) => {
       evento.preventDefault();
