@@ -127,16 +127,19 @@ function extrairObjetoJson(texto, marcador) {
   return null;
 }
 
+const YOUTUBE_HEADERS = {
+  "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+  Cookie: "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb",
+  "User-Agent":
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+};
+
 async function consultarPaginaYoutube(videoId) {
   try {
     const resp = await fetch(
       `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=pt`,
       {
-        headers: {
-          "Accept-Language": "pt-BR,pt;q=0.9",
-          "User-Agent":
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        },
+        headers: YOUTUBE_HEADERS,
         signal: AbortSignal.timeout(10000),
       },
     );
@@ -441,11 +444,7 @@ async function resolverPlaylistId(urlTexto) {
       ["youtube.com", "www.youtube.com", "m.youtube.com"].includes(u.hostname)
     ) {
       const resp = await fetch(u.href, {
-        headers: {
-          "Accept-Language": "pt-BR,pt;q=0.9",
-          "User-Agent":
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        },
+        headers: YOUTUBE_HEADERS,
         signal: AbortSignal.timeout(10000),
       });
       if (resp.ok) {
@@ -530,57 +529,75 @@ async function listarVideosPlaylist(playlistId) {
   const resp = await fetch(
     `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}&hl=pt`,
     {
-      headers: {
-        "Accept-Language": "pt-BR,pt;q=0.9",
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      },
+      headers: YOUTUBE_HEADERS,
       signal: AbortSignal.timeout(12000),
     },
   );
-  if (!resp.ok) return [];
-  const html = await resp.text();
-  const ytData =
-    extrairObjetoJson(html, "var ytInitialData =") ||
-    extrairObjetoJson(html, "ytInitialData =");
-  if (!ytData) return [];
-  coletarVideosDaLista(ytData, ids);
+  if (resp.ok) {
+    const html = await resp.text();
+    const ytData =
+      extrairObjetoJson(html, "var ytInitialData =") ||
+      extrairObjetoJson(html, "ytInitialData =");
+    if (ytData) {
+      coletarVideosDaLista(ytData, ids);
 
-  const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1] || "";
-  const clientVersion =
-    html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] || "2.20241101.00.00";
-  let token = encontrarContinuacao(ytData);
-  for (let pagina = 0; pagina < 15 && token && apiKey; pagina++) {
-    try {
-      const contResp = await fetch(
-        `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            context: {
-              client: {
-                clientName: "WEB",
-                clientVersion,
-                hl: "pt",
-                gl: "BR",
+      const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1] || "";
+      const clientVersion =
+        html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] ||
+        "2.20241101.00.00";
+      let token = encontrarContinuacao(ytData);
+      for (let pagina = 0; pagina < 15 && token && apiKey; pagina++) {
+        try {
+          const contResp = await fetch(
+            `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Cookie: YOUTUBE_HEADERS.Cookie,
               },
+              body: JSON.stringify({
+                context: {
+                  client: {
+                    clientName: "WEB",
+                    clientVersion,
+                    hl: "pt",
+                    gl: "BR",
+                  },
+                },
+                continuation: token,
+              }),
+              signal: AbortSignal.timeout(10000),
             },
-            continuation: token,
-          }),
-          signal: AbortSignal.timeout(10000),
-        },
-      );
-      if (!contResp.ok) break;
-      const contData = await contResp.json();
-      const antes = ids.size;
-      coletarVideosDaLista(contData, ids);
-      token = encontrarContinuacao(contData);
-      if (ids.size === antes) break;
-    } catch {
-      break;
+          );
+          if (!contResp.ok) break;
+          const contData = await contResp.json();
+          const antes = ids.size;
+          coletarVideosDaLista(contData, ids);
+          token = encontrarContinuacao(contData);
+          if (ids.size === antes) break;
+        } catch {
+          break;
+        }
+      }
     }
   }
+
+  if (!ids.size) {
+    try {
+      const rssResp = await fetch(
+        `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(playlistId)}`,
+        { signal: AbortSignal.timeout(10000) },
+      );
+      if (rssResp.ok) {
+        const xml = await rssResp.text();
+        for (const m of xml.matchAll(/<yt:videoId>([A-Za-z0-9_-]{11})<\/yt:videoId>/g)) {
+          ids.add(m[1]);
+        }
+      }
+    } catch {}
+  }
+
   return [...ids];
 }
 
