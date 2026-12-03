@@ -56,20 +56,103 @@ export function formatarDuracaoIso(iso) {
   return `${minutos}:${String(segundos).padStart(2, "0")}`;
 }
 
+export function formatarDuracaoSegundos(segundosTotais) {
+  const total = Number(segundosTotais);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  const minutos = Math.floor(total / 60);
+  const segundos = Math.floor(total % 60);
+  return `${minutos}:${String(segundos).padStart(2, "0")}`;
+}
+
 export function formatarDescricao(texto) {
   const limpo = String(texto || "")
     .replace(/\r\n/g, "\n")
     .trim();
   if (!limpo) return { summary: "", body: "" };
-  const paragrafos = limpo
+  let paragrafos = limpo
     .split(/\n{2,}/)
     .map((p) => p.replace(/\n+/g, " ").trim())
     .filter(Boolean);
+  if (paragrafos.length === 1 && limpo.includes("\n")) {
+    paragrafos = limpo
+      .split("\n")
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
   const body = paragrafos.join("\n\n").slice(0, 12000);
-  const primeiro = paragrafos[0] || "";
+  const resumoBruto = paragrafos.slice(0, 2).join("\n\n");
   const summary =
-    primeiro.length > 320 ? primeiro.slice(0, 317).trimEnd() + "…" : primeiro;
+    resumoBruto.length > 600
+      ? resumoBruto.slice(0, 597).trimEnd() + "…"
+      : resumoBruto;
   return { summary, body };
+}
+
+function extrairObjetoJson(texto, marcador) {
+  const idx = texto.indexOf(marcador);
+  if (idx < 0) return null;
+  const inicio = texto.indexOf("{", idx + marcador.length);
+  if (inicio < 0) return null;
+  let profundidade = 0;
+  let emString = false;
+  let escape = false;
+  for (let i = inicio; i < texto.length; i++) {
+    const ch = texto[i];
+    if (emString) {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') emString = false;
+      continue;
+    }
+    if (ch === '"') emString = true;
+    else if (ch === "{") profundidade++;
+    else if (ch === "}") {
+      profundidade--;
+      if (profundidade === 0) {
+        try {
+          return JSON.parse(texto.slice(inicio, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function consultarPaginaYoutube(videoId) {
+  try {
+    const resp = await fetch(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=pt`,
+      {
+        headers: {
+          "Accept-Language": "pt-BR,pt;q=0.9",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const player =
+      extrairObjetoJson(html, "var ytInitialPlayerResponse =") ||
+      extrairObjetoJson(html, "ytInitialPlayerResponse =");
+    if (!player) return null;
+    const vd = player.videoDetails || {};
+    const mf = player.microformat?.playerMicroformatRenderer || {};
+    return {
+      title: vd.title ? String(vd.title).trim() : "",
+      description: vd.shortDescription ? String(vd.shortDescription) : "",
+      duration: formatarDuracaoSegundos(vd.lengthSeconds),
+      date: String(mf.publishDate || mf.uploadDate || "").slice(0, 10),
+      keywords: Array.isArray(vd.keywords)
+        ? vd.keywords.slice(0, 6).join(", ")
+        : "",
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function baixarESalvarImagem(url) {
@@ -253,6 +336,28 @@ async function importarYoutube(videoId) {
     } catch {}
   }
 
+  if (!descricaoBruta || !resultado.duration || !resultado.date) {
+    const pagina = await consultarPaginaYoutube(videoId);
+    if (pagina) {
+      if (!resultado.title && pagina.title) resultado.title = pagina.title;
+      if (!resultado.date && /^\d{4}-\d{2}-\d{2}$/.test(pagina.date)) {
+        resultado.date = pagina.date;
+      }
+      if (!resultado.duration && pagina.duration) {
+        resultado.duration = pagina.duration;
+      }
+      if (!descricaoBruta && pagina.description) {
+        descricaoBruta = pagina.description;
+        const { summary, body } = formatarDescricao(descricaoBruta);
+        resultado.summary = summary;
+        resultado.body = body;
+      }
+      if (!resultado.tags && pagina.keywords) {
+        resultado.tags = pagina.keywords;
+      }
+    }
+  }
+
   const [capa, ia] = await Promise.all([
     baixarCapaYoutube(videoId),
     extrairMetadadosIA(resultado.title, descricaoBruta),
@@ -270,6 +375,17 @@ async function importarYoutube(videoId) {
 
   if (resultado.title) {
     resultado.slug = safeSlug(resultado.title);
+    if (!resultado.seoTitle) {
+      resultado.seoTitle =
+        resultado.title.length > 60
+          ? resultado.title.slice(0, 57).trimEnd() + "…"
+          : resultado.title;
+    }
+  }
+  if (!resultado.seoDescription && resultado.summary) {
+    const plano = resultado.summary.replace(/\s+/g, " ").trim();
+    resultado.seoDescription =
+      plano.length > 155 ? plano.slice(0, 152).trimEnd() + "…" : plano;
   }
 
   return resultado;
