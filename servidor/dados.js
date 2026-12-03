@@ -28,8 +28,17 @@ function criarPool() {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
+    connectTimeout: 5000,
     charset: "utf8mb4",
   });
+}
+
+async function garantirColuna(p, sql) {
+  try {
+    await p.execute(sql);
+  } catch (erro) {
+    if (erro?.code !== "ER_DUP_FIELDNAME" && erro?.errno !== 1060) throw erro;
+  }
 }
 
 async function inicializarTabelas(p) {
@@ -67,6 +76,15 @@ async function inicializarTabelas(p) {
       created_at VARCHAR(64) NOT NULL
     ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
   `);
+
+  await garantirColuna(
+    p,
+    "ALTER TABLE editorial_records ADD COLUMN revision INT NOT NULL DEFAULT 1",
+  );
+  await garantirColuna(
+    p,
+    "ALTER TABLE contact_messages ADD COLUMN sender_hash VARCHAR(64) NOT NULL DEFAULT ''",
+  );
 }
 
 export async function pool() {
@@ -113,7 +131,15 @@ export async function allEntries() {
 }
 
 export async function getPublished() {
-  return publicar(await allEntries());
+  try {
+    return publicar(await allEntries());
+  } catch (erro) {
+    console.error(
+      "Erro ao consultar MySQL (usando catálogo base):",
+      erro?.code || erro?.message || erro,
+    );
+    return publicar(defaults);
+  }
 }
 
 export const writeAllowed = (req) =>

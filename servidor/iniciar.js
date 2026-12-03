@@ -70,10 +70,13 @@ const rotasApi = new Map([
 ]);
 function origemPedido(requisicao) {
   if (origemFixa) return origemFixa;
-  const autoridade = requisicao.headers.host || "";
-  if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(autoridade))
-    throw Object.assign(Error(), { status: 400 });
-  return new URL("http://" + autoridade).origin;
+  const autoridade = (requisicao.headers.host || "").trim();
+  if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(autoridade))
+    return new URL("http://" + autoridade).origin;
+  if (/^(?:www\.)?veterinaria360\.com\.br(?::\d{1,5})?$/i.test(autoridade))
+    return origemOriginal;
+  console.error("Host rejeitado sem VET_ORIGIN configurado:", autoridade);
+  throw Object.assign(Error("Host não autorizado."), { status: 400 });
 }
 async function lerCorpo(req, limite) {
   if (Number(req.headers["content-length"]) > limite)
@@ -224,7 +227,11 @@ const server = createServer(async (req, res) => {
   } catch (falha) {
     const status = falha.status || 500;
     if (status === 500)
-      console.error("Falha ao atender o pedido:", falha.message);
+      console.error(
+        "Falha ao atender o pedido:",
+        falha.code || "",
+        falha.stack || falha.message,
+      );
     if (!res.headersSent)
       res.writeHead(status, {
         "Content-Type": "application/json; charset=utf-8",
