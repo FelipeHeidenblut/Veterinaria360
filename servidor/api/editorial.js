@@ -9,35 +9,47 @@ import {
 import { fields } from "../campos.js";
 import { mediaScopes, safeSlug } from "../modelo.js";
 async function GET(r) {
-  if (new URL(r.url).searchParams.has("exportar")) {
-    return new Response(
-      JSON.stringify(
+  try {
+    if (new URL(r.url).searchParams.has("exportar")) {
+      return new Response(
+        JSON.stringify(
+          {
+            versao: 1,
+            exportadoEm: new Date().toISOString(),
+            registros: await allEntries(),
+          },
+          null,
+          2,
+        ),
         {
-          versao: 1,
-          exportadoEm: new Date().toISOString(),
-          registros: await allEntries(),
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Disposition":
+              "attachment; filename=veterinaria360-acervo.json",
+            "Cache-Control": "no-store",
+          },
         },
-        null,
-        2,
+      );
+    }
+    const p = await pool();
+    const [entries, [messages]] = await Promise.all([
+      allEntries(),
+      p.execute(
+        "SELECT id, created_at AS created, name, email, subject, message FROM contact_messages ORDER BY created_at DESC",
       ),
+    ]);
+    return apiJson({ entries, messages });
+  } catch (erro) {
+    console.error("Erro em GET /api/editorial:", erro?.code || "", erro?.message || erro);
+    return apiJson(
       {
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Disposition":
-            "attachment; filename=veterinaria360-acervo.json",
-          "Cache-Control": "no-store",
-        },
+        error:
+          "Erro ao acessar o banco de dados: " +
+          (erro?.code || erro?.message || "desconhecido"),
       },
+      500,
     );
   }
-  const p = await pool();
-  const [entries, [messages]] = await Promise.all([
-    allEntries(),
-    p.execute(
-      "SELECT id, created_at AS created, name, email, subject, message FROM contact_messages ORDER BY created_at DESC",
-    ),
-  ]);
-  return apiJson({ entries, messages });
 }
 function validDate(value) {
   return (

@@ -35,14 +35,14 @@ function criarPool() {
 
 async function garantirColuna(p, sql) {
   try {
-    await p.execute(sql);
+    await p.query(sql);
   } catch (erro) {
     if (erro?.code !== "ER_DUP_FIELDNAME" && erro?.errno !== 1060) throw erro;
   }
 }
 
 async function inicializarTabelas(p) {
-  await p.execute(`
+  await p.query(`
     CREATE TABLE IF NOT EXISTS editorial_records (
       id VARCHAR(191) PRIMARY KEY,
       kind VARCHAR(32) NOT NULL,
@@ -55,7 +55,7 @@ async function inicializarTabelas(p) {
     ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
   `);
 
-  await p.execute(`
+  await p.query(`
     CREATE TABLE IF NOT EXISTS contact_messages (
       id VARCHAR(64) PRIMARY KEY,
       name VARCHAR(255) NOT NULL,
@@ -68,7 +68,7 @@ async function inicializarTabelas(p) {
     ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
   `);
 
-  await p.execute(`
+  await p.query(`
     CREATE TABLE IF NOT EXISTS media_files (
       filename VARCHAR(128) PRIMARY KEY,
       mime_type VARCHAR(64) NOT NULL,
