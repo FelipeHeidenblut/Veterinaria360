@@ -1,7 +1,7 @@
 import {
   readFields,
   apiJson,
-  db,
+  pool,
   getPublished,
   writeAllowed,
 } from "../dados.js";
@@ -46,19 +46,28 @@ async function POST(req) {
     b.toString(16).padStart(2, "0"),
   ).join("");
   const now = Date.now();
+  const createdAt = new Date(now).toISOString();
+  const janelaInicio = new Date(now - 36e5).toISOString();
   try {
-    const result = await db()
-      .prepare(
-        "INSERT INTO contact_messages (id,created,name,email,subject,message,consent,sender_hash) SELECT ?,?,?,?,?,?,1,? WHERE (SELECT count(*) FROM contact_messages WHERE sender_hash=? AND created>?)<5 ON CONFLICT(id) DO NOTHING",
-      )
-      .bind(key, now, name, email, subject, message, hash, hash, now - 36e5)
-      .run();
-    if (!result.meta.changes) {
-      const previous = await db()
-        .prepare("SELECT id FROM contact_messages WHERE id=? AND email=?")
-        .bind(key, email)
-        .first();
-      return previous
+    const p = await pool();
+    const [contagem] = await p.execute(
+      "SELECT COUNT(*) AS total FROM contact_messages WHERE sender_hash = ? AND created_at > ?",
+      [hash, janelaInicio],
+    );
+    let inserido = false;
+    if (Number(contagem[0]?.total || 0) < 5) {
+      const [result] = await p.execute(
+        "INSERT IGNORE INTO contact_messages (id, name, email, subject, message, sender_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [key, name, email, subject, message, hash, createdAt],
+      );
+      inserido = result.affectedRows > 0;
+    }
+    if (!inserido) {
+      const [prevRows] = await p.execute(
+        "SELECT id FROM contact_messages WHERE id = ? AND email = ? LIMIT 1",
+        [key, email],
+      );
+      return prevRows.length
         ? apiJson({ ok: true })
         : apiJson(
             {

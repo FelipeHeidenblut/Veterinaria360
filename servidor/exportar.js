@@ -11,7 +11,12 @@ import {
 } from "node:fs/promises";
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getPublished, diretorioMidia, fecharBanco } from "./dados.js";
+import {
+  getPublished,
+  diretorioMidia,
+  fecharBanco,
+  lerImagem,
+} from "./dados.js";
 import { origemOriginal } from "./catalogo.js";
 import { rotas, renderPage, sitemap, robots } from "./paginas.js";
 import { arquivoDaRota } from "./modelos/html.js";
@@ -24,7 +29,7 @@ const copia = await mkdtemp(
   join(dirname(destino), "." + basename(destino) + "-"),
 );
 try {
-  const acervo = getPublished();
+  const acervo = await getPublished();
   for (const nome of [
     "css",
     "js",
@@ -47,8 +52,11 @@ try {
     await writeFile(nome, html);
   }
   if (midias.size) await mkdir(join(copia, "midia"));
-  for (const nome of midias)
-    await copyFile(join(diretorioMidia, nome), join(copia, "midia", nome));
+  for (const nome of midias) {
+    const img = await lerImagem(nome);
+    if (img) await writeFile(join(copia, "midia", nome), img.data);
+    else await copyFile(join(diretorioMidia, nome), join(copia, "midia", nome));
+  }
   await writeFile(join(copia, "robots.txt"), robots(origem));
   await writeFile(join(copia, "sitemap.xml"), sitemap(acervo, origem));
   try {
@@ -71,6 +79,6 @@ try {
   }
   console.log("Site estático gerado em " + destino);
 } finally {
-  fecharBanco();
+  await fecharBanco();
   await rm(copia, { recursive: true, force: true });
 }

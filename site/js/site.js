@@ -34,7 +34,8 @@
   function aplicar() {
     const permitido = escolha === "sim";
     if (caixa) caixa.checked = permitido;
-    if (faixa) faixa.hidden = !configurado || escolha !== null;
+    if (faixa)
+      faixa.hidden = Boolean(document.getElementById("redacao")) || escolha !== null;
     if (!configurado) return;
     window["ga-disable-" + id] = !permitido;
     if (!permitido || document.getElementById("vet-ga")) return;

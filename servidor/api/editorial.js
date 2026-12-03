@@ -2,7 +2,7 @@ import {
   readFields,
   allEntries,
   apiJson,
-  db,
+  pool,
   defaults,
   writeAllowed,
 } from "../dados.js";
@@ -30,15 +30,14 @@ async function GET(r) {
       },
     );
   }
-  const [entries, messages] = await Promise.all([
+  const p = await pool();
+  const [entries, [messages]] = await Promise.all([
     allEntries(),
-    db()
-      .prepare(
-        "SELECT id, created, name, email, subject, message FROM contact_messages ORDER BY created DESC",
-      )
-      .all(),
+    p.execute(
+      "SELECT id, created_at AS created, name, email, subject, message FROM contact_messages ORDER BY created_at DESC",
+    ),
   ]);
-  return apiJson({ entries, messages: messages.results });
+  return apiJson({ entries, messages });
 }
 function validDate(value) {
   return (
@@ -96,11 +95,13 @@ async function POST(req) {
     ((kind === "pagina" || kind === "ajustes") && !standard)
   )
     return apiJson({ error: "Registro indisponível." }, 400);
-  const old = await db()
-    .prepare("SELECT kind,revision FROM editorial_records WHERE id=?")
-    .bind(key)
-    .first();
-  if ((old && old.kind !== kind) || (old?.revision ?? 0) !== form.rev)
+  const p = await pool();
+  const [oldRows] = await p.execute(
+    "SELECT kind, revision FROM editorial_records WHERE id = ? LIMIT 1",
+    [key],
+  );
+  const old = oldRows[0] || null;
+  if ((old && old.kind !== kind) || (old ? Number(old.revision) : 0) !== form.rev)
     return apiJson(
       { error: "Este registro mudou. Recarregue o painel antes de editar." },
       409,
@@ -178,13 +179,25 @@ async function POST(req) {
   if (kind === "territorio" && !mediaScopes.includes(record.scope))
     return apiJson({ error: "Escala inválida." }, 400);
   if (kind === "ajustes") record.title = "Canais e integrações";
-  const result = await db()
-    .prepare(
-      "INSERT INTO editorial_records (id,kind,payload,revision) VALUES (?,?,?,1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,revision=editorial_records.revision+1 WHERE editorial_records.revision=? AND editorial_records.kind=excluded.kind",
-    )
-    .bind(key, kind, JSON.stringify(record), form.rev)
-    .run();
-  if (!result.meta.changes)
+  const agora = new Date().toISOString();
+  const payload = JSON.stringify(record);
+  const statusVal = record.status || "publicado";
+  const publishAtVal = record.publishAt || null;
+  let affected = 0;
+  if (!old) {
+    const [result] = await p.execute(
+      "INSERT IGNORE INTO editorial_records (id, kind, status, publish_at, data, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+      [key, kind, statusVal, publishAtVal, payload, agora, agora],
+    );
+    affected = result.affectedRows;
+  } else {
+    const [result] = await p.execute(
+      "UPDATE editorial_records SET status = ?, publish_at = ?, data = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND kind = ? AND revision = ?",
+      [statusVal, publishAtVal, payload, agora, key, kind, form.rev],
+    );
+    affected = result.affectedRows;
+  }
+  if (!affected)
     return apiJson(
       {
         error:

@@ -324,6 +324,90 @@
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+  function comImportacao(bloco, input, campo, form) {
+    bloco.className = "import-control";
+    const btn = botao("Puxar dados do link", async () => {
+      if (ocupado) return;
+      const valor = input.value.trim();
+      if (!valor) {
+        informar("Cole um link ou ID antes de importar.", true);
+        return;
+      }
+      ocupado = true;
+      btn.disabled = true;
+      const textoOriginal = btn.textContent;
+      btn.textContent = "Buscando metadados...";
+      const submit = form.querySelector('[type="submit"]');
+      if (submit) submit.disabled = true;
+      informar("Buscando metadados…");
+      try {
+        const dados = await json(
+          "./api/importar?url=" + encodeURIComponent(valor),
+        );
+        const chaves = [
+          "title",
+          "slug",
+          "date",
+          "duration",
+          "guest",
+          "role",
+          "tags",
+          "summary",
+          "body",
+          "image",
+          "seoTitle",
+          "seoDescription",
+          "youtube",
+          "spotify",
+        ];
+        if (dados.title && !dados.slug) dados.slug = slug(dados.title);
+        const jaPreenchidos = chaves.filter((k) => {
+          if (k === campo.key) return false;
+          if (k === "slug" && editando.id) return false;
+          const novo = String(dados[k] || "").trim();
+          const atual = String(form.elements[k]?.value || "").trim();
+          return novo && atual && atual !== novo;
+        });
+        const sobrescrever =
+          !jaPreenchidos.length ||
+          window.confirm(
+            "Alguns campos já estão preenchidos. Deseja sobrescrevê-los com os dados importados?\n(Clique em Cancelar para preencher apenas os campos vazios.)",
+          );
+        let preenchidos = 0;
+        for (const k of chaves) {
+          if (k === "slug" && editando.id) continue;
+          const novo = String(dados[k] || "").trim();
+          if (!novo) continue;
+          const elCampo = form.elements[k];
+          if (!elCampo) continue;
+          const atual = String(elCampo.value || "").trim();
+          if (k !== campo.key && atual && !sobrescrever) continue;
+          elCampo.value = novo;
+          editando[k] = novo;
+          if (k === "image") {
+            elCampo.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          preenchidos++;
+        }
+        if (preenchidos > 0) {
+          alterado = true;
+          informar(
+            "Dados importados. Revise os campos antes de clicar em Salvar alterações.",
+          );
+        } else {
+          informar("Nenhum dado novo foi encontrado para preencher.");
+        }
+      } catch (erro) {
+        informar(erro.message, true);
+      } finally {
+        ocupado = false;
+        btn.disabled = false;
+        btn.textContent = textoOriginal;
+        if (submit) submit.disabled = false;
+      }
+    }, "line-link");
+    bloco.append(btn);
+  }
   function desenharFormulario() {
     const form = el("form", null, "edit-form"),
       topo = el("div", null, "editor-top");
@@ -358,8 +442,10 @@
         input.rows = campo.key === "body" ? 7 : 4;
         input.maxLength = 12000;
       } else if (input.type === "text") input.maxLength = 1600;
+      const temImportacao =
+        secao === "episodio" && ["youtube", "spotify"].includes(campo.key);
       label.append(input);
-      if (campo.type === "map" || campo.type === "image") {
+      if (campo.type === "map" || campo.type === "image" || temImportacao) {
         bloco.append(label);
         form.append(bloco);
       } else form.append(label);
@@ -378,6 +464,7 @@
       });
       if (campo.type === "map") comMapa(bloco, input, form);
       if (campo.type === "image") comUpload(bloco, input, campo);
+      if (temImportacao) comImportacao(bloco, input, campo, form);
     }
     const acoes = el("div", null, "edit-actions"),
       salvar = el("button", "Salvar alterações", "btn btn-ink");

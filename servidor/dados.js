@@ -1,6 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import mysql from "mysql2/promise";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaults, publicar } from "./catalogo.js";
@@ -10,79 +8,124 @@ export const diretorioDados = process.env.VET_DATA_DIR
   ? resolve(process.env.VET_DATA_DIR)
   : fileURLToPath(new URL("../dados/", import.meta.url));
 export const diretorioMidia = join(diretorioDados, "midia");
-let conexao;
-function abrir() {
-  if (conexao) return conexao;
-  mkdirSync(diretorioDados, { recursive: true, mode: 0o700 });
-  const arquivo = join(diretorioDados, "veterinaria360.sqlite");
-  const banco = new DatabaseSync(arquivo);
-  try {
-    chmodSync(arquivo, 0o600);
-    banco.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000");
-    banco.exec(
-      "CREATE TABLE IF NOT EXISTS contact_messages (id TEXT PRIMARY KEY NOT NULL, created INTEGER NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL, consent INTEGER NOT NULL, sender_hash TEXT NOT NULL)",
-    );
-    banco.exec(
-      "CREATE INDEX IF NOT EXISTS contact_sender_time ON contact_messages(sender_hash,created)",
-    );
-    banco.exec(
-      "CREATE TABLE IF NOT EXISTS editorial_records (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL)",
-    );
-  } catch (erro) {
-    banco.close();
-    throw erro;
+
+const mimePorExtensao = {
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+};
+
+let poolInstancia;
+let initPromessa;
+
+function criarPool() {
+  return mysql.createPool({
+    host: process.env.DB_HOST || "127.0.0.1",
+    port: Number(process.env.DB_PORT || 3306),
+    database: process.env.DB_NAME,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0,
+    charset: "utf8mb4",
+  });
+}
+
+async function inicializarTabelas(p) {
+  await p.execute(`
+    CREATE TABLE IF NOT EXISTS editorial_records (
+      id VARCHAR(191) PRIMARY KEY,
+      kind VARCHAR(32) NOT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'publicado',
+      publish_at VARCHAR(64) NULL,
+      data LONGTEXT NOT NULL,
+      revision INT NOT NULL DEFAULT 1,
+      created_at VARCHAR(64) NOT NULL,
+      updated_at VARCHAR(64) NOT NULL
+    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  `);
+
+  await p.execute(`
+    CREATE TABLE IF NOT EXISTS contact_messages (
+      id VARCHAR(64) PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      email VARCHAR(255) NOT NULL,
+      subject VARCHAR(255) NOT NULL,
+      message TEXT NOT NULL,
+      sender_hash VARCHAR(64) NOT NULL DEFAULT '',
+      created_at VARCHAR(64) NOT NULL,
+      INDEX idx_contact_sender_created (sender_hash, created_at)
+    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  `);
+
+  await p.execute(`
+    CREATE TABLE IF NOT EXISTS media_files (
+      filename VARCHAR(128) PRIMARY KEY,
+      mime_type VARCHAR(64) NOT NULL,
+      data LONGBLOB NOT NULL,
+      created_at VARCHAR(64) NOT NULL
+    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  `);
+}
+
+export async function pool() {
+  if (!poolInstancia) {
+    poolInstancia = criarPool();
   }
-  conexao = banco;
-  return conexao;
+  if (!initPromessa) {
+    initPromessa = inicializarTabelas(poolInstancia).catch((erro) => {
+      initPromessa = undefined;
+      throw erro;
+    });
+  }
+  await initPromessa;
+  return poolInstancia;
 }
-export function fecharBanco() {
-  if (conexao) {
-    conexao.close();
-    conexao = undefined;
+
+export async function fecharBanco() {
+  if (poolInstancia) {
+    const p = poolInstancia;
+    poolInstancia = undefined;
+    initPromessa = undefined;
+    await p.end();
   }
 }
-// Mantém a interface de consultas usada pelos controladores da edição publicada.
-export function db() {
-  return {
-    prepare(sql) {
-      const consulta = abrir().prepare(sql);
-      function vincular(...valores) {
-        return {
-          bind: vincular,
-          all: () => ({ results: consulta.all(...valores) }),
-          first: () => consulta.get(...valores) || null,
-          run: () => ({
-            meta: { changes: Number(consulta.run(...valores).changes) },
-          }),
-        };
-      }
-      return vincular();
-    },
-  };
-}
-export function allEntries() {
+
+export async function allEntries() {
   const registros = new Map(defaults.map((item) => [item.id, item]));
-  for (const linha of abrir()
-    .prepare("SELECT id, kind, payload, revision FROM editorial_records")
-    .all()) {
+  const p = await pool();
+  const [linhas] = await p.execute(
+    "SELECT id, kind, status, publish_at, data, revision FROM editorial_records",
+  );
+  for (const linha of linhas) {
+    const parsed = JSON.parse(linha.data);
     registros.set(linha.id, {
-      ...JSON.parse(linha.payload),
+      ...parsed,
       id: linha.id,
       kind: linha.kind,
-      rev: linha.revision,
+      status: linha.status || parsed.status || "publicado",
+      publishAt: linha.publish_at ?? parsed.publishAt ?? "",
+      rev: Number(linha.revision) || 1,
     });
   }
   return [...registros.values()];
 }
-export const getPublished = () => publicar(allEntries());
+
+export async function getPublished() {
+  return publicar(await allEntries());
+}
+
 export const writeAllowed = (req) =>
   req.headers.get("origin") === new URL(req.url).origin;
+
 export function apiJson(valor, status = 200) {
   return Response.json(valor, {
     status,
     headers: { "Cache-Control": "no-store" },
   });
 }
+
 export async function readFields(req) {
   try {
     const dados = await req.json();
@@ -93,12 +136,33 @@ export async function readFields(req) {
     return null;
   }
 }
-export async function guardarImagem(chave, dados) {
-  if (!/^[a-f\d-]{36}\.(png|jpg|webp)$/.test(chave))
-    throw Error("Nome de mídia inválido.");
-  mkdirSync(diretorioMidia, { recursive: true, mode: 0o700 });
-  await writeFile(join(diretorioMidia, chave), new Uint8Array(dados), {
-    flag: "wx",
-    mode: 0o600,
-  });
+
+export async function guardarImagem(chave, dados, mimeType) {
+  const match = chave.match(/^[a-f\d-]{36}\.(png|jpg|webp)$/);
+  if (!match) throw Error("Nome de mídia inválido.");
+  const tipo = mimeType || mimePorExtensao[match[1]];
+  if (!tipo) throw Error("Tipo de mídia inválido.");
+  const buffer = Buffer.isBuffer(dados)
+    ? dados
+    : Buffer.from(dados instanceof ArrayBuffer ? new Uint8Array(dados) : dados);
+  const p = await pool();
+  await p.execute(
+    "INSERT INTO media_files (filename, mime_type, data, created_at) VALUES (?, ?, ?, ?)",
+    [chave, tipo, buffer, new Date().toISOString()],
+  );
+  return "/midia/" + chave;
+}
+
+export async function lerImagem(chave) {
+  if (!/^[a-f\d-]{36}\.(png|jpg|webp)$/.test(chave)) return null;
+  const p = await pool();
+  const [linhas] = await p.execute(
+    "SELECT mime_type, data FROM media_files WHERE filename = ? LIMIT 1",
+    [chave],
+  );
+  if (!linhas.length) return null;
+  return {
+    mimeType: linhas[0].mime_type,
+    data: linhas[0].data,
+  };
 }

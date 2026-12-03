@@ -42,13 +42,17 @@ function preferencia() {
     "aside",
     {
       className: "consent-strip",
-      "aria-label": "Preferência de medição",
+      "aria-label": "Preferência de cookies e rastreio",
       hidden: true,
     },
-    el("span", {}, "Permitir estatísticas de navegação do podcast?"),
+    el(
+      "span",
+      {},
+      "Usamos cookies e rastreio para estatísticas de navegação do podcast. Você permite?",
+    ),
     el("a", { href: "/privacidade" }, "Privacidade"),
     el("button", { type: "button", "data-medicao": "nao" }, "Recusar"),
-    el("button", { type: "button", "data-medicao": "sim" }, "Permitir"),
+    el("button", { type: "button", "data-medicao": "sim" }, "Aceitar"),
   );
 }
 function absolute(value, origin) {
@@ -145,6 +149,10 @@ export function renderPage(
     el("meta", { property: "og:site_name", content: nome }),
     el("meta", { property: "og:locale", content: "pt_BR" }),
     el("meta", { property: "og:image", content: absolute(imagem, origin) }),
+    el("meta", { name: "twitter:card", content: "summary_large_image" }),
+    el("meta", { name: "twitter:title", content: titulo }),
+    el("meta", { name: "twitter:description", content: resumo }),
+    el("meta", { name: "twitter:image", content: absolute(imagem, origin) }),
     el("link", { rel: "icon", href: "/favicon.svg" }),
     el("link", {
       rel: "preload",

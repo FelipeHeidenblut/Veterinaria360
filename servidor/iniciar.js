@@ -4,12 +4,22 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaults, origemOriginal, publicar } from "./catalogo.js";
-import { getPublished, apiJson, diretorioMidia, fecharBanco } from "./dados.js";
+import {
+  getPublished,
+  allEntries,
+  pool,
+  apiJson,
+  diretorioMidia,
+  fecharBanco,
+  lerImagem,
+} from "./dados.js";
+import { safeSlug } from "./modelo.js";
 import { rotas, renderPage, sitemap, robots } from "./paginas.js";
 import { arquivoDaRota } from "./modelos/html.js";
 import * as editorial from "./api/editorial.js";
 import * as contato from "./api/contato.js";
 import * as fotos from "./api/fotos.js";
+import * as importar from "./api/importar.js";
 
 const web = fileURLToPath(new URL("../site/", import.meta.url));
 const host = process.env.VET_HOST || "127.0.0.1";
@@ -56,6 +66,7 @@ const rotasApi = new Map([
     { GET: editorial.GET, POST: editorial.POST, limite: 180000 },
   ],
   ["/api/fotos", { POST: fotos.POST, limite: 6000000 }],
+  ["/api/importar", { GET: importar.GET, limite: 0 }],
 ]);
 function origemPedido(requisicao) {
   if (origemFixa) return origemFixa;
@@ -128,6 +139,7 @@ async function atender(req) {
     "/redacao.html",
     "/api/editorial",
     "/api/fotos",
+    "/api/importar",
   ].includes(caminho);
   if (
     privado &&
@@ -169,12 +181,17 @@ async function atender(req) {
     ["/favicon.svg", "/marca.svg"].includes(caminho)
   )
     recurso = await arquivo(join(web, caminho.slice(1)));
-  else if (/^\/midia\/[a-f\d-]{36}\.(?:jpg|png|webp)$/.test(caminho))
-    recurso = await arquivo(
-      join(diretorioMidia, caminho.slice("/midia/".length)),
-    );
+  else if (/^\/midia\/[a-f\d-]{36}\.(?:jpg|png|webp)$/.test(caminho)) {
+    const nomeMidia = caminho.slice("/midia/".length);
+    const img = await lerImagem(nomeMidia);
+    if (img) {
+      recurso = texto(img.data, img.mimeType);
+    } else {
+      recurso = await arquivo(join(diretorioMidia, nomeMidia));
+    }
+  }
   if (recurso) return recurso;
-  const catalogo = getPublished();
+  const catalogo = await getPublished();
   if (caminho === "/sitemap.xml")
     return texto(
       sitemap(catalogo, origem, true),
@@ -238,10 +255,134 @@ server.listen(porta, host, () => {
   if (!process.env.VET_EDITOR_PASSWORD)
     console.log("Senha local desta execução: " + senha);
 });
+function decodificarXml(texto) {
+  return String(texto || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+function extrairEntradasRss(xml) {
+  const entradas = [];
+  for (const match of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const bloco = match[1];
+    const videoId = decodificarXml(
+      bloco.match(/<yt:videoId>([\s\S]*?)<\/yt:videoId>/)?.[1] || "",
+    );
+    const title = decodificarXml(
+      bloco.match(/<title>([\s\S]*?)<\/title>/)?.[1] || "",
+    );
+    const published = decodificarXml(
+      bloco.match(/<published>([\s\S]*?)<\/published>/)?.[1] || "",
+    );
+    const description = decodificarXml(
+      bloco.match(/<media:description>([\s\S]*?)<\/media:description>/)?.[1] ||
+        "",
+    );
+    if (videoId && title) {
+      entradas.push({ videoId, title, published, description });
+    }
+  }
+  return entradas;
+}
+
+async function sincronizarFeedYoutube() {
+  const canalId = (process.env.VET_YOUTUBE_CHANNEL_ID || "").trim();
+  if (!canalId) return;
+  try {
+    const resp = await fetch(
+      `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(canalId)}`,
+      { signal: AbortSignal.timeout(10000) },
+    );
+    if (!resp.ok) return;
+    const xml = await resp.text();
+    const entradas = extrairEntradasRss(xml);
+    if (!entradas.length) return;
+
+    const existentes = await allEntries();
+    const idsYoutube = new Set(
+      existentes
+        .filter((e) => e.kind === "episodio" && e.youtube)
+        .map((e) => e.youtube),
+    );
+    const idsRegistros = new Set(existentes.map((e) => e.id));
+    const p = await pool();
+
+    for (const item of entradas) {
+      if (idsYoutube.has(item.videoId)) continue;
+      const baseSlug = safeSlug(item.title) || `episodio-${item.videoId.toLowerCase()}`;
+      let id = baseSlug;
+      if (idsRegistros.has(id)) {
+        id = `${baseSlug.slice(0, 84)}-${item.videoId.toLowerCase()}`;
+      }
+      const { summary, body } = importar.formatarDescricao(item.description);
+      const [image, ia] = await Promise.all([
+        importar.baixarCapaYoutube(item.videoId),
+        importar.extrairMetadadosIA(item.title, item.description),
+      ]);
+      const dataPub = /^\d{4}-\d{2}-\d{2}/.test(item.published)
+        ? item.published.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+      const registro = {
+        status: "rascunho",
+        title: item.title,
+        slug: id,
+        date: dataPub,
+        guest: ia?.guest || "",
+        role: ia?.role || "",
+        num: "",
+        summary: ia?.summary || summary,
+        body,
+        tags: ia?.tags || "",
+        location: "",
+        youtube: item.videoId,
+        spotify: "",
+        image: image || "",
+        portrait: "",
+        duration: "",
+        seoTitle: ia?.seoTitle || "",
+        seoDescription: ia?.seoDescription || "",
+        publishAt: "",
+      };
+      const agora = new Date().toISOString();
+      const [res] = await p.execute(
+        "INSERT IGNORE INTO editorial_records (id, kind, status, publish_at, data, revision, created_at, updated_at) VALUES (?, 'episodio', 'rascunho', NULL, ?, 1, ?, ?)",
+        [id, JSON.stringify(registro), agora, agora],
+      );
+      if (res.affectedRows > 0) {
+        idsYoutube.add(item.videoId);
+        idsRegistros.add(id);
+        console.log(`RSS YouTube: novo rascunho criado (${id}).`);
+      }
+    }
+  } catch (erro) {
+    console.error("Falha ao sincronizar feed RSS do YouTube:", erro.message);
+  }
+}
+
+let timerRssInicial;
+let intervaloRss;
+if (process.env.VET_YOUTUBE_CHANNEL_ID) {
+  timerRssInicial = setTimeout(() => {
+    sincronizarFeedYoutube();
+  }, 15000);
+  timerRssInicial.unref();
+  intervaloRss = setInterval(() => {
+    sincronizarFeedYoutube();
+  }, 60 * 60 * 1000);
+  intervaloRss.unref();
+}
+
 for (const sinal of ["SIGTERM", "SIGINT"])
-  process.once(sinal, () =>
-    server.close(() => {
-      fecharBanco();
+  process.once(sinal, () => {
+    clearTimeout(timerRssInicial);
+    clearInterval(intervaloRss);
+    server.close(async () => {
+      await fecharBanco();
       process.exit(0);
-    }),
-  );
+    });
+  });

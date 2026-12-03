@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { ordered } from "./modelo.js";
-export const origemOriginal =
-  "https://veterinaria360-caderno-de-campo.fheidenblut.chatgpt.site";
+export const origemOriginal = "https://veterinaria360.com.br";
 export const defaults = JSON.parse(
   readFileSync(new URL("./catalogo-base.json", import.meta.url), "utf8"),
 );

@@ -31,7 +31,7 @@ async function POST(request) {
       400,
     );
   const key = crypto.randomUUID() + "." + ext[type];
-  await guardarImagem(key, buf);
-  return apiJson({ url: "/midia/" + key });
+  const url = await guardarImagem(key, buf, type);
+  return apiJson({ url });
 }
 export { POST };

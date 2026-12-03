@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /redacao
 Disallow: /api/
-Sitemap: https://veterinaria360-caderno-de-campo.fheidenblut.chatgpt.site/sitemap.xml
+Sitemap: https://veterinaria360.com.br/sitemap.xml
