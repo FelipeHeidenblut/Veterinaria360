@@ -137,8 +137,16 @@
       }
       return;
     }
-    if (!["pagina", "ajustes"].includes(secao))
-      topo.append(botao("Adicionar", () => abrir(), "btn btn-ink"));
+    if (!["pagina", "ajustes"].includes(secao)) {
+      const botoesTopo = el("div", null, "edit-actions");
+      botoesTopo.style.display = "flex";
+      botoesTopo.style.gap = "0.75rem";
+      botoesTopo.style.alignItems = "center";
+      if (secao === "episodio")
+        botoesTopo.append(botao("Importar em lote", abrirLote, "line-link"));
+      botoesTopo.append(botao("Adicionar", () => abrir(), "btn btn-ink"));
+      topo.append(botoesTopo);
+    }
     const itens = registros.filter((e) => e.kind === secao).sort(ordenar);
     if (!itens.length)
       conteudo.append(
@@ -163,6 +171,201 @@
       linha.append(nomes, el("span", "Editar"));
       conteudo.append(linha);
     }
+  }
+  function abrirLote() {
+    if (!podeSair()) return;
+    editando = null;
+    alterado = false;
+    informar("");
+    let cancelar = false;
+
+    const form = el("form", null, "edit-form");
+    const topo = el("div", null, "editor-top");
+    topo.append(
+      el("h2", "Importar episódios em lote"),
+      botao(
+        "Voltar",
+        () => {
+          if (ocupado) return;
+          informar("");
+          lista();
+        },
+        "line-link",
+      ),
+    );
+    form.append(topo);
+
+    const lblCanal = el("label", "Link do canal ou playlist do YouTube");
+    const inputCanal = el("input");
+    inputCanal.type = "url";
+    inputCanal.placeholder =
+      "https://www.youtube.com/@seucanal ou https://www.youtube.com/playlist?list=...";
+    lblCanal.append(inputCanal);
+
+    const blocoCanal = el("div", null, "import-control");
+    blocoCanal.append(lblCanal);
+
+    const lblLinks = el(
+      "label",
+      "Links dos vídeos do YouTube (um por linha — você pode colar direto ou carregar do canal/playlist acima)",
+    );
+    const areaLinks = el("textarea");
+    areaLinks.rows = 8;
+    areaLinks.placeholder =
+      "https://www.youtube.com/watch?v=...\nhttps://www.youtube.com/watch?v=...";
+    lblLinks.append(areaLinks);
+
+    const btnCarregar = botao(
+      "Carregar lista de vídeos",
+      async () => {
+        if (ocupado) return;
+        const link = inputCanal.value.trim();
+        if (!link) {
+          informar("Cole o link do canal ou da playlist do YouTube.", true);
+          return;
+        }
+        ocupado = true;
+        btnCarregar.disabled = true;
+        btnCarregar.textContent = "Buscando vídeos...";
+        informar("Buscando vídeos do canal/playlist…");
+        try {
+          const res = await json(
+            "./api/importar?lista=" + encodeURIComponent(link),
+          );
+          areaLinks.value = res.urls.join("\n");
+          informar(
+            `${res.total} vídeo(s) encontrado(s). Clique em "Iniciar importação" para cadastrá-los.`,
+          );
+        } catch (erro) {
+          informar(erro.message, true);
+        } finally {
+          ocupado = false;
+          btnCarregar.disabled = false;
+          btnCarregar.textContent = "Carregar lista de vídeos";
+        }
+      },
+      "line-link",
+    );
+    blocoCanal.append(btnCarregar);
+
+    const lblStatus = el("label", "Situação inicial dos episódios importados");
+    const selStatus = el("select");
+    for (const [val, txt] of [
+      ["rascunho", "rascunho (recomendado para revisão)"],
+      ["publicado", "publicado (vai direto para o site)"],
+    ]) {
+      const opt = el("option", txt);
+      opt.value = val;
+      selStatus.append(opt);
+    }
+    lblStatus.append(selStatus);
+
+    const acoes = el("div", null, "edit-actions");
+    acoes.style.display = "flex";
+    acoes.style.gap = "1rem";
+    acoes.style.alignItems = "center";
+
+    const btnIniciar = el("button", "Iniciar importação", "btn btn-ink");
+    btnIniciar.type = "submit";
+    const btnParar = botao(
+      "Parar",
+      () => {
+        cancelar = true;
+        btnParar.disabled = true;
+        informar("Interrompendo após o vídeo atual…");
+      },
+      "line-link",
+    );
+    btnParar.disabled = true;
+    acoes.append(btnIniciar, btnParar);
+
+    const progresso = el("p");
+    progresso.style.fontWeight = "600";
+    const log = el("div");
+    log.style.maxHeight = "260px";
+    log.style.overflowY = "auto";
+    log.style.fontSize = "0.9rem";
+    log.style.lineHeight = "1.5";
+    log.style.borderTop = "1px solid #d9d6cc";
+    log.style.paddingTop = "0.75rem";
+    log.hidden = true;
+
+    form.append(blocoCanal, lblLinks, lblStatus, acoes, progresso, log);
+    conteudo.replaceChildren(form);
+
+    form.addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      if (ocupado) return;
+      const linhas = [
+        ...new Set(
+          areaLinks.value
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!linhas.length) {
+        informar("Informe pelo menos um link do YouTube.", true);
+        return;
+      }
+
+      ocupado = true;
+      cancelar = false;
+      btnIniciar.disabled = true;
+      btnCarregar.disabled = true;
+      btnParar.disabled = false;
+      log.hidden = false;
+      log.replaceChildren();
+      informar("");
+
+      let importados = 0,
+        pulados = 0,
+        erros = 0;
+
+      const registrarLinha = (texto, cor) => {
+        const p = el("div", texto);
+        if (cor) p.style.color = cor;
+        log.prepend(p);
+      };
+
+      for (let i = 0; i < linhas.length; i++) {
+        if (cancelar) break;
+        const url = linhas[i];
+        progresso.textContent = `Processando ${i + 1} de ${linhas.length} — Importados: ${importados} · Já existiam: ${pulados} · Erros: ${erros}`;
+        try {
+          const res = await json("./api/importar", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url, status: selStatus.value }),
+          });
+          if (res.skipped) {
+            pulados++;
+            registrarLinha(`• Pulado (já cadastrado): ${url}`, "#666");
+          } else if (res.entry) {
+            importados++;
+            registros = [
+              ...registros.filter((r) => r.id !== res.entry.id),
+              res.entry,
+            ];
+            registrarLinha(`✓ Importado: ${res.entry.title}`, "#1d5e35");
+          }
+        } catch (erro) {
+          erros++;
+          registrarLinha(`✕ Erro em ${url}: ${erro.message}`, "#9b2226");
+        }
+      }
+
+      progresso.textContent = `${cancelar ? "Interrompido" : "Concluído"} — Importados: ${importados} · Já existiam: ${pulados} · Erros: ${erros}`;
+      informar(
+        cancelar
+          ? `Importação interrompida (${importados} novos episódios salvos).`
+          : `Importação concluída: ${importados} novos episódios salvos no banco.`,
+      );
+      ocupado = false;
+      btnIniciar.disabled = false;
+      btnCarregar.disabled = false;
+      btnParar.disabled = true;
+    });
   }
   function horaLocal(iso) {
     if (!iso) return "";

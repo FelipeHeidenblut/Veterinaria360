@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { apiJson, guardarImagem } from "../dados.js";
+import {
+  allEntries,
+  apiJson,
+  guardarImagem,
+  pool,
+  readFields,
+  writeAllowed,
+} from "../dados.js";
 import { safeSlug } from "../modelo.js";
 
 const RE_YT_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -419,8 +426,193 @@ async function importarSpotify(episodeId) {
   return resultado;
 }
 
+async function resolverPlaylistId(urlTexto) {
+  const texto = String(urlTexto || "").trim();
+  if (!texto) return "";
+  if (/^(PL|UU|OL|LL)[A-Za-z0-9_-]{10,}$/.test(texto)) return texto;
+  if (/^UC[A-Za-z0-9_-]{20,}$/.test(texto)) return "UU" + texto.slice(2);
+  try {
+    const u = new URL(texto);
+    const list = u.searchParams.get("list");
+    if (list) return list;
+    const mCanal = u.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{20,})/);
+    if (mCanal) return "UU" + mCanal[1].slice(2);
+    if (
+      ["youtube.com", "www.youtube.com", "m.youtube.com"].includes(u.hostname)
+    ) {
+      const resp = await fetch(u.href, {
+        headers: {
+          "Accept-Language": "pt-BR,pt;q=0.9",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        const cid =
+          html.match(/"channelId":"(UC[A-Za-z0-9_-]{20,})"/)?.[1] ||
+          html.match(/"externalId":"(UC[A-Za-z0-9_-]{20,})"/)?.[1] ||
+          "";
+        if (cid) return "UU" + cid.slice(2);
+      }
+    }
+  } catch {}
+  return "";
+}
+
+function coletarVideosDaLista(no, destino) {
+  if (!no || typeof no !== "object") return;
+  if (Array.isArray(no)) {
+    for (const item of no) coletarVideosDaLista(item, destino);
+    return;
+  }
+  if (no.playlistVideoRenderer?.videoId) {
+    const id = String(no.playlistVideoRenderer.videoId);
+    if (RE_YT_ID.test(id)) destino.add(id);
+    return;
+  }
+  for (const val of Object.values(no)) {
+    if (val && typeof val === "object") coletarVideosDaLista(val, destino);
+  }
+}
+
+function encontrarContinuacao(no) {
+  if (!no || typeof no !== "object") return "";
+  if (Array.isArray(no)) {
+    for (const item of no) {
+      const token = encontrarContinuacao(item);
+      if (token) return token;
+    }
+    return "";
+  }
+  if (no.continuationCommand?.token) {
+    return String(no.continuationCommand.token);
+  }
+  for (const val of Object.values(no)) {
+    if (val && typeof val === "object") {
+      const token = encontrarContinuacao(val);
+      if (token) return token;
+    }
+  }
+  return "";
+}
+
+async function listarVideosPlaylist(playlistId) {
+  const ids = new Set();
+  const ytKey = process.env.YOUTUBE_API_KEY;
+  if (ytKey) {
+    let pageToken = "";
+    for (let pagina = 0; pagina < 20; pagina++) {
+      const params = new URLSearchParams({
+        part: "snippet",
+        maxResults: "50",
+        playlistId,
+        key: ytKey,
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+      const resp = await fetch(
+        `https://www.googleapis.com/youtube/v3/playlistItems?${params}`,
+        { signal: AbortSignal.timeout(10000) },
+      );
+      if (!resp.ok) break;
+      const data = await resp.json();
+      for (const item of data.items || []) {
+        const id = item?.snippet?.resourceId?.videoId;
+        if (id && RE_YT_ID.test(id)) ids.add(id);
+      }
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+    }
+    if (ids.size) return [...ids];
+  }
+
+  const resp = await fetch(
+    `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}&hl=pt`,
+    {
+      headers: {
+        "Accept-Language": "pt-BR,pt;q=0.9",
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+      signal: AbortSignal.timeout(12000),
+    },
+  );
+  if (!resp.ok) return [];
+  const html = await resp.text();
+  const ytData =
+    extrairObjetoJson(html, "var ytInitialData =") ||
+    extrairObjetoJson(html, "ytInitialData =");
+  if (!ytData) return [];
+  coletarVideosDaLista(ytData, ids);
+
+  const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1] || "";
+  const clientVersion =
+    html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1] || "2.20241101.00.00";
+  let token = encontrarContinuacao(ytData);
+  for (let pagina = 0; pagina < 15 && token && apiKey; pagina++) {
+    try {
+      const contResp = await fetch(
+        `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            context: {
+              client: {
+                clientName: "WEB",
+                clientVersion,
+                hl: "pt",
+                gl: "BR",
+              },
+            },
+            continuation: token,
+          }),
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (!contResp.ok) break;
+      const contData = await contResp.json();
+      const antes = ids.size;
+      coletarVideosDaLista(contData, ids);
+      token = encontrarContinuacao(contData);
+      if (ids.size === antes) break;
+    } catch {
+      break;
+    }
+  }
+  return [...ids];
+}
+
 export async function GET(req) {
-  const urlParam = new URL(req.url).searchParams.get("url") || "";
+  const params = new URL(req.url).searchParams;
+  const listaParam = params.get("lista") || "";
+  if (listaParam.trim()) {
+    const playlistId = await resolverPlaylistId(listaParam);
+    if (!playlistId) {
+      return apiJson(
+        {
+          error:
+            "Não foi possível identificar o canal ou playlist do YouTube. Use o link do canal (@...) ou de uma playlist (?list=...).",
+        },
+        400,
+      );
+    }
+    const videoIds = await listarVideosPlaylist(playlistId);
+    if (!videoIds.length) {
+      return apiJson(
+        { error: "Nenhum vídeo público encontrado nessa playlist ou canal." },
+        404,
+      );
+    }
+    return apiJson({
+      playlistId,
+      total: videoIds.length,
+      urls: videoIds.map((id) => `https://www.youtube.com/watch?v=${id}`),
+    });
+  }
+
+  const urlParam = params.get("url") || "";
   if (!urlParam.trim()) {
     return apiJson(
       { error: "Informe um link ou ID do YouTube ou Spotify." },
@@ -447,4 +639,69 @@ export async function GET(req) {
     },
     400,
   );
+}
+
+export async function POST(req) {
+  if (!writeAllowed(req))
+    return apiJson({ error: "Acesso reservado à equipe editorial." }, 403);
+  const body = await readFields(req);
+  if (!body || !body.url)
+    return apiJson({ error: "Informe o link do vídeo." }, 400);
+  const ytId = extrairYoutubeId(body.url);
+  if (!ytId)
+    return apiJson({ error: "Link do YouTube inválido." }, 400);
+
+  const statusVal = body.status === "publicado" ? "publicado" : "rascunho";
+  const existentes = await allEntries();
+  if (existentes.some((e) => e.kind === "episodio" && e.youtube === ytId)) {
+    return apiJson({ skipped: true, youtube: ytId });
+  }
+
+  const dados = await importarYoutube(ytId);
+  if (!dados.title) {
+    return apiJson(
+      { error: "Não foi possível obter os dados deste vídeo." },
+      422,
+    );
+  }
+
+  const idsExistentes = new Set(existentes.map((e) => e.id));
+  const baseSlug = dados.slug || safeSlug(dados.title) || `episodio-${ytId.toLowerCase()}`;
+  let id = baseSlug;
+  if (idsExistentes.has(id)) {
+    id = `${baseSlug.slice(0, 84)}-${ytId.toLowerCase()}`;
+  }
+
+  const registro = {
+    status: statusVal,
+    title: dados.title,
+    slug: id,
+    date: dados.date || new Date().toISOString().slice(0, 10),
+    guest: dados.guest || "",
+    role: dados.role || "",
+    num: "",
+    summary: dados.summary || "",
+    body: dados.body || "",
+    tags: dados.tags || "",
+    location: "",
+    youtube: ytId,
+    spotify: "",
+    image: dados.image || "",
+    portrait: "",
+    duration: dados.duration || "",
+    seoTitle: dados.seoTitle || "",
+    seoDescription: dados.seoDescription || "",
+    publishAt: "",
+  };
+
+  const p = await pool();
+  const agora = new Date().toISOString();
+  await p.execute(
+    "INSERT IGNORE INTO editorial_records (id, kind, status, publish_at, data, revision, created_at, updated_at) VALUES (?, 'episodio', ?, NULL, ?, 1, ?, ?)",
+    [id, statusVal, JSON.stringify(registro), agora, agora],
+  );
+
+  return apiJson({
+    entry: { ...registro, id, kind: "episodio", rev: 1 },
+  });
 }

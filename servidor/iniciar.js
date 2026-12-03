@@ -71,7 +71,7 @@ const rotasApi = new Map([
     },
   ],
   ["/api/fotos", { POST: fotos.POST, limite: 6000000 }],
-  ["/api/importar", { GET: importar.GET, limite: 0 }],
+  ["/api/importar", { GET: importar.GET, POST: importar.POST, limite: 16000 }],
 ]);
 function origemPedido(requisicao) {
   if (origemFixa) return origemFixa;
