@@ -45,7 +45,7 @@ async function GET(r) {
       {
         error:
           "Erro ao acessar o banco de dados: " +
-          (erro?.code || erro?.message || "desconhecido"),
+          (erro?.message || erro?.code || "desconhecido"),
       },
       500,
     );
